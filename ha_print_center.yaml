@@ -1,0 +1,244 @@
+# Install as /config/packages/ha_print_center.yaml.
+# Replace ONLY the example_* entity IDs with entities from your own installation.
+# Values: task status running/finish/failed; elapsed time in hours; energy in kWh.
+# Optional AMS sensors expose an 'active' boolean attribute.
+
+input_text:
+  hapc_project:
+    name: Print project (blank = single print)
+    max: 100
+  hapc_plate:
+    name: Plate / part name
+    max: 100
+  hapc_spool_name:
+    name: Spool name
+    max: 100
+  hapc_spool_material:
+    name: Material
+    max: 40
+  hapc_spool_color:
+    name: Color hex (e.g. 33AAFF)
+    max: 7
+
+input_number:
+  hapc_tariff:
+    name: Electricity price
+    min: 0
+    max: 5
+    step: 0.001
+    mode: box
+    unit_of_measurement: '€/kWh'
+  hapc_manual_price:
+    name: Mixed / manual filament price
+    min: 0
+    max: 1000
+    step: 0.01
+    mode: box
+    unit_of_measurement: '€/kg'
+  hapc_extras:
+    name: Additional costs per plate
+    min: 0
+    max: 1000
+    step: 0.01
+    mode: box
+    unit_of_measurement: '€'
+  hapc_spool_id:
+    name: Spool ID (unique)
+    min: 1
+    max: 99999
+    step: 1
+    mode: box
+  hapc_spool_grams:
+    name: Remaining filament
+    min: 0
+    max: 20000
+    step: 1
+    mode: box
+    unit_of_measurement: g
+  hapc_spool_price:
+    name: Spool price per kg
+    min: 0
+    max: 1000
+    step: 0.01
+    mode: box
+    unit_of_measurement: '€/kg'
+  hapc_maintenance_at:
+    name: Printer hours at last maintenance
+    min: 0
+    max: 100000
+    step: 0.1
+    mode: box
+    unit_of_measurement: h
+
+input_select:
+  hapc_material_mode:
+    name: Pricing mode
+    options:
+      - Manuell
+      - Automatisch (einfarbig)
+  hapc_spool_slot:
+    name: Storage / AMS slot
+    options:
+      - '0'
+      - '1'
+      - '2'
+      - '3'
+      - '4'
+
+shell_command:
+  hapc_start: "python3 /config/ha_print_center.py start {{ payload }}"
+  hapc_finish: "python3 /config/ha_print_center.py finish {{ payload }}"
+  hapc_detect: "python3 /config/ha_print_center.py detect_ams {{ payload }}"
+  hapc_spool_set: "python3 /config/ha_print_center.py spool_set {{ payload }}"
+
+command_line:
+  - sensor:
+      name: HA Print Center Data
+      unique_id: hapc_ledger_v1
+      command: "python3 /config/ha_print_center.py summary"
+      command_timeout: 30
+      scan_interval: 60
+      value_template: "{{ value_json.count }}"
+      json_attributes:
+        - active
+        - last
+        - recent
+        - statistics
+        - projects
+        - project_count
+        - spools
+        - spool_count
+
+recorder:
+  exclude:
+    entities:
+      - sensor.ha_print_center_data
+
+template:
+  - sensor:
+      - name: HA Print Center Printer Status
+        unique_id: hapc_status_v1
+        state: "{{ states('sensor.example_printer_status') }}"
+      - name: HA Print Center Progress
+        unique_id: hapc_progress_v1
+        unit_of_measurement: '%'
+        availability: "{{ is_number(states('sensor.example_printer_progress')) }}"
+        state: "{{ states('sensor.example_printer_progress') | float(0) }}"
+      - name: HA Print Center Maintenance Hours
+        unique_id: hapc_maintenance_v1
+        unit_of_measurement: h
+        availability: "{{ is_number(states('sensor.example_printer_total_hours')) and states('sensor.example_printer_total_hours') | float(0) >= states('input_number.hapc_maintenance_at') | float(0) }}"
+        state: "{{ (states('sensor.example_printer_total_hours') | float(0) - states('input_number.hapc_maintenance_at') | float(0)) | round(1) }}"
+      - name: HA Print Center AMS Activity
+        unique_id: hapc_ams_activity_v1
+        state: >-
+          {{ [state_attr('sensor.example_ams_slot_1','active'), state_attr('sensor.example_ams_slot_2','active'), state_attr('sensor.example_ams_slot_3','active'), state_attr('sensor.example_ams_slot_4','active')] | to_json }}
+        attributes:
+          slots: >-
+            {% set ns = namespace(items=[]) %}
+            {% set entities = ['sensor.example_ams_slot_1','sensor.example_ams_slot_2','sensor.example_ams_slot_3','sensor.example_ams_slot_4'] %}
+            {% set spools = state_attr('sensor.ha_print_center_data','spools') or [] %}
+            {% for entity in entities %}
+              {% set slot = loop.index %}
+              {% if state_attr(entity,'active') == true %}
+                {% set r = spools | selectattr('slot','eq',slot) | list | first | default({}) %}
+                {% set ns.items = ns.items + [{'slot':slot,'spool_id':r.get('id'),'price_kg':r.get('price_kg'),'color':r.get('color','999999'),'type':r.get('material','Filament')}] %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.items }}
+
+script:
+  hapc_save_spool:
+    alias: HA Print Center - Save spool
+    mode: queued
+    sequence:
+      - action: shell_command.hapc_spool_set
+        data:
+          payload: >-
+            {{ {'id':states('input_number.hapc_spool_id'),'name':states('input_text.hapc_spool_name'),'material':states('input_text.hapc_spool_material'),'color':states('input_text.hapc_spool_color'),'grams':states('input_number.hapc_spool_grams'),'price_kg':states('input_number.hapc_spool_price'),'slot':states('input_select.hapc_spool_slot')} | to_json | base64_encode }}
+        response_variable: result
+      - if:
+          - condition: template
+            value_template: "{{ result.returncode != 0 }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              title: HA Print Center
+              message: "Spool not saved. Check ID, name, hex color and numeric values."
+        else:
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.ha_print_center_data
+
+automation:
+  - id: hapc_capture_print_v1
+    alias: HA Print Center - Record print
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: state
+        entity_id: sensor.ha_print_center_printer_status
+        to: running
+        id: start
+      - trigger: state
+        entity_id: sensor.ha_print_center_printer_status
+        to: finish
+        id: finish
+      - trigger: state
+        entity_id: sensor.ha_print_center_printer_status
+        to: failed
+        id: finish
+      - trigger: time_pattern
+        seconds: '/15'
+        id: ams
+      - trigger: state
+        entity_id: sensor.ha_print_center_ams_activity
+        id: ams
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: start
+            sequence:
+              - action: shell_command.hapc_start
+                response_variable: result
+                data:
+                  payload: >-
+                    {{ {'model':states('sensor.example_printer_task'),'start':states('sensor.example_printer_start'),'project':states('input_text.hapc_project'),'plate':states('input_text.hapc_plate'),'energy':states('sensor.example_printer_energy_kwh'),'tariff':states('input_number.hapc_tariff'),'grams':states('sensor.example_printer_grams'),'price_kg':states('input_number.hapc_manual_price') | float(0) if states('input_number.hapc_manual_price') | float(0) > 0 else none,'price_source':states('input_select.hapc_material_mode'),'material_mode':states('input_select.hapc_material_mode'),'extras':states('input_number.hapc_extras'),'partial':not is_number(states('sensor.example_printer_elapsed_hours')) or states('sensor.example_printer_elapsed_hours') | float(0) > 0.05} | to_json | base64_encode }}
+              - action: homeassistant.update_entity
+                target:
+                  entity_id: sensor.ha_print_center_data
+          - conditions:
+              - condition: trigger
+                id: finish
+            sequence:
+              - action: shell_command.hapc_finish
+                response_variable: result
+                data:
+                  payload: >-
+                    {{ {'status':trigger.to_state.state,'model':states('sensor.example_printer_task'),'start':states('sensor.example_printer_start'),'hours':states('sensor.example_printer_elapsed_hours'),'grams':states('sensor.example_printer_grams'),'energy':states('sensor.example_printer_energy_kwh'),'slots':state_attr('sensor.ha_print_center_ams_activity','slots') or []} | to_json | base64_encode }}
+              - action: homeassistant.update_entity
+                target:
+                  entity_id: sensor.ha_print_center_data
+          - conditions:
+              - condition: trigger
+                id: ams
+              - condition: state
+                entity_id: sensor.ha_print_center_printer_status
+                state: running
+              - condition: state
+                entity_id: input_select.hapc_material_mode
+                state: Automatisch (einfarbig)
+            sequence:
+              - action: shell_command.hapc_detect
+                response_variable: result
+                data:
+                  payload: >-
+                    {{ {'model':states('sensor.example_printer_task'),'start':states('sensor.example_printer_start'),'slots':state_attr('sensor.ha_print_center_ams_activity','slots') or []} | to_json | base64_encode }}
+              - if:
+                  - condition: template
+                    value_template: "{{ result.returncode == 0 and (result.stdout | from_json).result == 'updated' }}"
+                then:
+                  - action: homeassistant.update_entity
+                    target:
+                      entity_id: sensor.ha_print_center_data

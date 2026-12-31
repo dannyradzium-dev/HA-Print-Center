@@ -1,0 +1,100 @@
+title: HA Print Center
+views:
+  - title: Workshop
+    path: workshop
+    icon: mdi:printer-3d
+    cards:
+      - type: entities
+        title: Live printer
+        entities:
+          - sensor.ha_print_center_printer_status
+          - sensor.ha_print_center_progress
+          - sensor.ha_print_center_maintenance_hours
+          - input_number.hapc_maintenance_at
+      - type: entities
+        title: Next print
+        entities:
+          - input_text.hapc_project
+          - input_text.hapc_plate
+          - input_select.hapc_material_mode
+          - input_number.hapc_tariff
+          - input_number.hapc_manual_price
+          - input_number.hapc_extras
+      - type: markdown
+        title: Last print
+        content: >-
+          {% set j = state_attr('sensor.ha_print_center_data','last') %}
+          {% if j %}
+          **{{ j.model }}** — {{ j.status }}
+
+          {{ j.hours if j.hours is not none else '—' }} h · {{ j.planned_g if j.planned_g is not none else '—' }} g · {{ j.energy if j.energy is not none else '—' }} kWh
+
+          Cost: **{{ j.cost if j.cost is not none else 'open' }} €** · Suggested price: **{{ j.quote if j.quote is not none else 'open' }} €**
+          {% else %} No completed print yet. {% endif %}
+      - type: markdown
+        title: Statistics
+        content: |
+          {% set stats = state_attr('sensor.ha_print_center_data','statistics') or {} %}
+          | Period | Jobs | Hours | kWh | Cost € |
+          |---|---:|---:|---:|---:|
+          {% for period in ['today','month','year','all'] -%}
+          {% set s = stats.get(period,{}) -%}
+          | {{ period }} | {{ s.get('count',0) }} | {{ s.get('hours',0) }} | {{ s.get('energy',0) }} | {{ s.get('cost',0) }} |
+          {% endfor %}
+          Costs include known values only.
+  - title: Filament
+    path: filament
+    icon: mdi:palette
+    cards:
+      - type: entities
+        title: Save or update a spool
+        entities:
+          - input_number.hapc_spool_id
+          - input_text.hapc_spool_name
+          - input_text.hapc_spool_material
+          - input_text.hapc_spool_color
+          - input_number.hapc_spool_grams
+          - input_number.hapc_spool_price
+          - input_select.hapc_spool_slot
+          - script.hapc_save_spool
+      - type: markdown
+        title: Inventory / AMS
+        content: |
+          {% set spools = state_attr('sensor.ha_print_center_data','spools') or [] %}
+          {{ state_attr('sensor.ha_print_center_data','spool_count') or 0 }} rolls. Remaining weights are entered manually.
+          | ID | Name | Type | Remaining | Location |
+          |---:|---|---|---:|---|
+          {% for r in spools -%}
+          | {{ r.id }} | {{ r.name | replace('|',' ') }} | {{ r.material | replace('|',' ') }} | {{ r.grams }} g | {{ 'AMS ' ~ r.slot if r.slot else 'Shelf' }} |
+          {% endfor %}
+  - title: History
+    path: history
+    icon: mdi:history
+    cards:
+      - type: markdown
+        title: Recent prints
+        content: |
+          {% set jobs = state_attr('sensor.ha_print_center_data','recent') or [] %}
+          {% for j in jobs %}
+          **{{ j.model }}** · {{ j.status }} ({{ j.end or '—' }})
+
+          {{ j.hours if j.hours is not none else '—' }} h / {{ j.planned_g if j.planned_g is not none else '—' }} g / {{ j.energy if j.energy is not none else '—' }} kWh
+
+          Cost: {{ j.cost if j.cost is not none else 'open' }} € · Price: {{ j.quote if j.quote is not none else 'open' }} €
+          ---
+          {% else %} No records yet.
+          {% endfor %}
+      - type: markdown
+        title: Multi-plate projects
+        content: |
+          {% set groups = state_attr('sensor.ha_print_center_data','projects') or [] %}
+          {% for p in groups %}
+          **{{ p.name }}** · {{ p.plate_count }} known plates
+
+          Suggested price: {{ p.grouped_quote.quote if p.grouped_quote else 'open' }} €
+          {% for j in p.plates %}
+          - {{ j.plate }} · {{ j.status }}
+          {% endfor %}
+          ---
+          {% else %} No projects yet.
+          {% endfor %}
